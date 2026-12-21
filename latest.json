@@ -1,1 +1,1 @@
-{"versionCode": 7, "name": "Limiter 1.7", "notes": "New: Release mode. Once every 5 days you can choose a 24-hour window where Brave isn't filtered (only Brave). It then locks for 5 days. Limiter counts every time you let it pass.", "apk": "Limiter.apk"}
+{"versionCode": 8, "name": "Limiter 1.8", "notes": "Release mode removed. Instagram stories no longer get closed: they are never counted or covered, and the picture scanner skips them.", "apk": "Limiter.apk"}
