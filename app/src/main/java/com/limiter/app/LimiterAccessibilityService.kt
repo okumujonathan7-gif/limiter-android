@@ -178,7 +178,7 @@ class LimiterAccessibilityService : AccessibilityService() {
         inIgStory = igStory
         if (pkg in SCAN_PACKAGES && filterAdultOnScreen(root, gentle = igStory)) return
 
-        // 2. YouTube app: per-video limits (Shorts, under 7 min, 7-30 min; long and live are free).
+        // 2. YouTube app: per-video limits (Shorts, under 7 min, 7-20 min; 20 min+ and live are free).
         if (pkg == YT_PACKAGE) {
             if (!checkYouTube(root)) return
         } else {
@@ -268,7 +268,7 @@ class LimiterAccessibilityService : AccessibilityService() {
         val site = currentSite ?: return
         val pm = getSystemService(POWER_SERVICE) as PowerManager
         if (!pm.isInteractive) return
-        // Livestreams and videos over 30 minutes have no limit and don't use up YouTube time.
+        // Livestreams and videos of 20 minutes or more have no limit and don't use up YouTube time.
         if (site.key == "youtube" && ytFreeVideo) return
         // Ignore big gaps (e.g. the service was asleep), count at most two ticks.
         prefs.addUsage(site, elapsed.coerceAtMost(TICK_MS * 2))
@@ -317,7 +317,7 @@ class LimiterAccessibilityService : AccessibilityService() {
 
     // ---- YouTube: limits per kind of video ------------------------------------
 
-    /** True while a livestream or a video over 30 minutes is on screen. */
+    /** True while a livestream or a video of 20 minutes or more is on screen. */
     private var ytFreeVideo = false
     /** What the current Short/Reel/TikTok showed, to notice when the next one starts. */
     private val lastFeedTexts = mutableMapOf<ShortFeed, Set<String>>()
@@ -350,15 +350,15 @@ class LimiterAccessibilityService : AccessibilityService() {
                 val times = prefs.ytTimes("under7")
                 if (YouTubeRules.countInLastHour(times, now) >= prefs.ytUnder7PerHour) {
                     blockYouTube("You've watched ${prefs.ytUnder7PerHour} videos under 7 minutes this hour." +
-                        nextFreeText(times, now) + "\n\nLivestreams and videos over 30 minutes have no limit.")
+                        nextFreeText(times, now) + "\n\nLivestreams and videos of 20 minutes or more have no limit.")
                     return false
                 }
                 prefs.ytAddTime("under7", now)
             }
-            YouTubeRules.Kind.FROM_7_TO_30 -> {
+            YouTubeRules.Kind.FROM_7_TO_20 -> {
                 if (prefs.yt7to30Today() >= prefs.yt7to30PerDay) {
-                    blockYouTube("You've watched ${prefs.yt7to30PerDay} videos of 7 to 30 minutes today. " +
-                        "More tomorrow.\n\nLivestreams and videos over 30 minutes have no limit.")
+                    blockYouTube("You've watched ${prefs.yt7to30PerDay} videos of 7 to 20 minutes today. " +
+                        "More tomorrow.\n\nLivestreams and videos of 20 minutes or more have no limit.")
                     return false
                 }
                 prefs.yt7to30Add()

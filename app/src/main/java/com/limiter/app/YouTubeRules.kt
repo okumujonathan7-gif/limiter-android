@@ -3,7 +3,7 @@ package com.limiter.app
 /** Pure rules for YouTube: what kind of video it is and whether it is still allowed. */
 object YouTubeRules {
 
-    enum class Kind { SHORT, UNDER_7, FROM_7_TO_30, LONG_OR_LIVE }
+    enum class Kind { SHORT, UNDER_7, FROM_7_TO_20, LONG_OR_LIVE }
 
     const val HOUR_MS = 60 * 60 * 1000L
 
@@ -11,7 +11,7 @@ object YouTubeRules {
         live -> Kind.LONG_OR_LIVE
         durationSec == null -> null
         durationSec < 7 * 60 -> Kind.UNDER_7
-        durationSec <= 30 * 60 -> Kind.FROM_7_TO_30
+        durationSec < 20 * 60 -> Kind.FROM_7_TO_20 // 20 minutes and over: no limit
         else -> Kind.LONG_OR_LIVE
     }
 

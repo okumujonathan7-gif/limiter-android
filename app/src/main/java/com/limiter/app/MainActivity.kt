@@ -422,9 +422,9 @@ class MainActivity : Activity() {
                 c.addView(quotaRow("🍿 Videos under 7 min", "per hour",
                     YouTubeRules.countInLastHour(prefs.ytTimes("under7"), now), prefs.ytUnder7PerHour,
                     start, end) { v -> prefs.ytUnder7PerHour = v })
-                c.addView(quotaRow("📺 Videos 7–30 min", "per day",
+                c.addView(quotaRow("📺 Videos 7–20 min", "per day",
                     prefs.yt7to30Today(), prefs.yt7to30PerDay, start, end) { v -> prefs.yt7to30PerDay = v })
-                c.addView(chip("🎉 Livestreams & videos over 30 min: unlimited", Color.parseColor("#2E5CFFC6")).apply {
+                c.addView(chip("🎉 Livestreams & videos of 20 min or more: unlimited", Color.parseColor("#2E5CFFC6")).apply {
                     (layoutParams as? LinearLayout.LayoutParams)?.topMargin = dp(12)
                 })
                 c.addView(toggle("🧒 Restricted Mode", "Hides mature videos.",
