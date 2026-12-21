@@ -81,7 +81,7 @@ class LimiterAccessibilityService : AccessibilityService() {
             tick() // book the time spent so far on the previous app
             currentPkg = pkg
             currentSite = if (pkg == packageName) null else Sites.byPackage(pkg)
-            if (pkg != IG_PACKAGE) hideCover()
+            if (pkg != IG_PACKAGE) { hideCover(); hideOverlay(COVER_IG_POSTS) }
             if (pkg !in SCAN_PACKAGES) { hideOverlay(COVER_ADULT); hideOverlay(COVER_IMAGE); imageCovered = false }
             if (pkg != packageName && pkg != "com.android.systemui") { dismissPrompt(); imageMutedSince = 0L }
             lastContentCheck = 0
@@ -166,6 +166,12 @@ class LimiterAccessibilityService : AccessibilityService() {
             }
         }
 
+        // 1a. Remember chats, so a reel opened from one can be watched.
+        if ((pkg == IG_PACKAGE || pkg in Sites.byKey("tiktok")!!.packages) && isDmChat(root, pkg)) {
+            dmSeenAt[pkg] = SystemClock.elapsedRealtime()
+            sharedReel = null
+        }
+
         // 1b. Social apps: hide adult posts and ads (text on screen).
         if (pkg in SCAN_PACKAGES && filterAdultOnScreen(root)) return
 
@@ -187,6 +193,9 @@ class LimiterAccessibilityService : AccessibilityService() {
                 return
             }
         }
+
+        // 3a. Instagram home feed: a set number of posts per hour.
+        if (pkg == IG_PACKAGE && !checkInstagramHome(root)) return
 
         // 3b. Snapchat Spotlight is blocked completely (chats, stories, camera stay open).
         if ((pkg == SNAP_PACKAGE && isSnapSpotlight(root))) {
@@ -210,11 +219,16 @@ class LimiterAccessibilityService : AccessibilityService() {
         }
         if (feed == null) {
             ShortFeed.values().filter { it != ShortFeed.YT_SHORTS }.forEach { lastFeedTexts.remove(it) }
+            sharedReel = null
         } else {
             val texts = collectTexts(feed.second, 250)
-            val last = lastFeedTexts[feed.first]
-            if (texts.isNotEmpty() && (last == null || YouTubeRules.similarity(last, texts) < 0.5)) {
-                if (!watchFeedItem(feed.first, texts)) return
+            if (feed.first in SHAREABLE && isSharedReel(feed.first, texts)) {
+                lastFeedTexts[feed.first] = texts // the sent reel: free, not counted
+            } else {
+                val last = lastFeedTexts[feed.first]
+                if (texts.isNotEmpty() && (last == null || YouTubeRules.similarity(last, texts) < 0.5)) {
+                    if (!watchFeedItem(feed.first, texts)) return
+                }
             }
         }
 
@@ -386,6 +400,108 @@ class LimiterAccessibilityService : AccessibilityService() {
         return tabSelected || videoPager(root, label = "spotlight") != null
     }
 
+    // ---- Instagram home feed: posts per hour ------------------------------------------
+
+    /** Posts already counted (author + header line), with when they were first seen. */
+    private val igSeenPosts = LinkedHashMap<String, Long>()
+
+    /**
+     * Counts each new post that scrolls into view on the Instagram home feed. Ads
+     * ("Sponsored") and suggested-account cards don't count. When this hour's posts are
+     * used up, new posts are covered; stories, DMs and posting stay usable.
+     * Returns false when it covered the feed.
+     */
+    private fun checkInstagramHome(root: AccessibilityNodeInfo): Boolean {
+        val homeTab = root.findAccessibilityNodeInfosByViewId(IG_FEED_TAB).firstOrNull()
+        val onHome = homeTab?.isSelected == true ||
+            (homeTab == null && visibleBounds(root, IG_STORY_TRAY_IDS).isNotEmpty())
+        if (!onHome || firstVisible(root, IG_REELS_IDS) != null) { hideOverlay(COVER_IG_POSTS); return true }
+
+        val now = System.currentTimeMillis()
+        igSeenPosts.entries.removeIf { now - it.value > YouTubeRules.HOUR_MS }
+        val limit = prefs.igPostsPerHour
+        var blocked = false
+        for (h in root.findAccessibilityNodeInfosByViewId(IG_POST_AUTHOR)) {
+            if (!h.isVisibleToUser) continue
+            val author = h.text?.toString()?.trim().orEmpty()
+            if (author.isEmpty()) continue
+            val header = h.parent?.parent ?: h.parent
+            val headerTexts = header?.let { collectAllTexts(it, 40) } ?: emptyList()
+            if (headerTexts.any { it.equals("Sponsored", true) || it.startsWith("Sponsored", true) ||
+                    it.equals("Ad", true) }) continue // ads don't count
+            val key = author + "|" + headerTexts.filter { it != author }.take(2).joinToString("|")
+            if (key in igSeenPosts) continue
+            if (YouTubeRules.countInLastHour(prefs.ytTimes("ig_posts"), now) >= limit) { blocked = true; break }
+            prefs.ytAddTime("ig_posts", now)
+            igSeenPosts[key] = now
+        }
+        if (!blocked) { hideOverlay(COVER_IG_POSTS); return true }
+
+        val screen = Rect().also(root::getBoundsInScreen)
+        val tabBarTop = visibleBounds(root, IG_TAB_BAR_IDS).minOfOrNull { it.top } ?: screen.bottom
+        val top = maxOf(visibleBounds(root, IG_STORY_TRAY_IDS).maxOfOrNull { it.bottom } ?: 0,
+            visibleBounds(root, IG_ACTION_BAR_IDS).filter { it.top < screen.top + screen.height() / 3 }
+                .maxOfOrNull { it.bottom } ?: screen.top)
+        if (tabBarTop - top < 50) return true
+        val times = prefs.ytTimes("ig_posts")
+        showOverlay(COVER_IG_POSTS, Rect(screen.left, top, screen.right, tabBarTop),
+            "📸\n\nYou've seen $limit posts this hour.${nextFreeText(times, now).replace("watch", "see")}\n\n" +
+                "Stories, messages and posting still work.", touchable = true)
+        if (warned.add("igposts" + (now / YouTubeRules.HOUR_MS))) toast("📸 $limit posts this hour, feed paused")
+        return false
+    }
+
+    private fun collectAllTexts(node: AccessibilityNodeInfo, max: Int): List<String> {
+        val out = mutableListOf<String>()
+        walk(node, max) { n -> n.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let(out::add) }
+        return out
+    }
+
+    // ---- Reels someone sent you ------------------------------------------------------
+
+    /** When a chat (Instagram DMs, TikTok messages) was last on screen, per app. */
+    private val dmSeenAt = mutableMapOf<String, Long>()
+    /** The reel opened from a chat: its feed, its on-screen text, and when it opened. */
+    private var sharedReel: Triple<ShortFeed, Set<String>, Long>? = null
+
+    /** A chat screen: Instagram's DM composer, or a message box ("Message…", "Send a message…"). */
+    private fun isDmChat(root: AccessibilityNodeInfo, pkg: String): Boolean {
+        if (pkg == IG_PACKAGE && firstVisible(root, IG_DM_IDS) != null) return true
+        var found = false
+        walk(root, 700) { n ->
+            if (found || !n.isVisibleToUser || !n.isEditable) return@walk
+            val hint = (n.hintText ?: n.text ?: n.contentDescription)?.toString()?.lowercase() ?: ""
+            if ("message" in hint) found = true
+        }
+        return found
+    }
+
+    /**
+     * A reel opened straight from a chat may always be watched, even when the hourly
+     * Reels allowance or the time limit is used up, and it isn't counted. Swiping on to
+     * another reel ends that, and the normal limits apply again.
+     */
+    private fun isSharedReel(feed: ShortFeed, texts: Set<String>): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        val shared = sharedReel
+        if (shared != null && shared.first == feed) {
+            // The first few seconds the reel is still loading its captions: keep up with it.
+            if (now - shared.third < 3000) { sharedReel = Triple(feed, shared.second + texts, shared.third); return true }
+            if (texts.isEmpty() || YouTubeRules.similarity(shared.second, texts) >= 0.4 ||
+                shared.second.containsAll(texts)) return true
+            sharedReel = null
+            toast("Only the reel you were sent is free. This one counts as normal.")
+            return false
+        }
+        if (now - (dmSeenAt[currentPkg] ?: 0L) < 8000) {
+            dmSeenAt.remove(currentPkg)
+            sharedReel = Triple(feed, texts, now)
+            toast("📩 Watching the reel you were sent")
+            return true
+        }
+        return false
+    }
+
     private fun firstVisible(root: AccessibilityNodeInfo, ids: List<String>): AccessibilityNodeInfo? =
         ids.firstNotNullOfOrNull { id ->
             root.findAccessibilityNodeInfosByViewId(id).firstOrNull { it.isVisibleToUser }
@@ -526,7 +642,13 @@ class LimiterAccessibilityService : AccessibilityService() {
         if (warned.add("ig-essentials" + java.time.LocalDate.now())) {
             toast("Instagram limit reached. Messages, stories and posting still work.")
         }
-        if (hasAnyId(root, IG_REELS_IDS)) {
+        val reel = firstVisible(root, IG_REELS_IDS)
+        if (reel == null) sharedReel = null
+        if (reel != null && isSharedReel(ShortFeed.IG_REELS, collectTexts(reel, 250))) {
+            hideCover() // a reel someone sent: watch it
+            return
+        }
+        if (reel != null) {
             hideCover()
             // Just step back out of Reels and stay in Instagram (messages etc. still work).
             val now = SystemClock.elapsedRealtime()
@@ -919,6 +1041,15 @@ class LimiterAccessibilityService : AccessibilityService() {
             "com.google.android.youtube:id/reel_watch_player",
         )
         private const val IG_PACKAGE = "com.instagram.android"
+        private const val IG_FEED_TAB = "com.instagram.android:id/feed_tab"
+        private const val IG_POST_AUTHOR = "com.instagram.android:id/row_feed_photo_profile_name"
+        private const val COVER_IG_POSTS = "ig_posts"
+        private val SHAREABLE = setOf(ShortFeed.IG_REELS, ShortFeed.TIKTOK)
+        private val IG_DM_IDS = listOf(
+            "com.instagram.android:id/row_thread_composer_edittext",
+            "com.instagram.android:id/direct_thread_composer",
+            "com.instagram.android:id/thread_composer_edittext",
+        )
         private const val IG_SEARCH_TAB = "com.instagram.android:id/search_tab"
         /** Views that make up a post (in the home feed, on a profile, from Explore or a link). */
         private val IG_POST_IDS = listOf(

@@ -409,7 +409,11 @@ class MainActivity : Activity() {
         }
         when (site.key) {
             "instagram" -> {
+                c.addView(quotaRow("🏠 Home feed posts", "per hour",
+                    YouTubeRules.countInLastHour(prefs.ytTimes("ig_posts"), now), prefs.igPostsPerHour,
+                    start, end) { v -> prefs.igPostsPerHour = v })
                 c.addView(feedRow(ShortFeed.IG_REELS, "🎞️"))
+                c.addView(note("📩 A reel someone sends you can always be watched, just that one."))
                 c.addView(toggle("💬 After the time limit", "Keep DMs, stories & posting. Hide feed, posts, Explore, Reels.",
                     prefs.igEssentialsAfterLimit) { prefs.igEssentialsAfterLimit = it })
             }
@@ -426,7 +430,10 @@ class MainActivity : Activity() {
                 c.addView(toggle("🧒 Restricted Mode", "Hides mature videos.",
                     prefs.youtubeRestricted) { prefs.youtubeRestricted = it })
             }
-            "tiktok" -> c.addView(feedRow(ShortFeed.TIKTOK, "🎵"))
+            "tiktok" -> {
+                c.addView(feedRow(ShortFeed.TIKTOK, "🎵"))
+                c.addView(note("📩 A video someone sends you can always be watched, just that one."))
+            }
             "facebook" -> c.addView(feedRow(ShortFeed.FB_REELS, "🎞️"))
             "x" -> c.addView(note("🙈 Posts marked as sensitive are hidden and skipped."))
             "reddit" -> c.addView(note("🙈 NSFW posts are hidden and skipped."))

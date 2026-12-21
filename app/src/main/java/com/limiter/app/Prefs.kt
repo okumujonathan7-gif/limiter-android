@@ -163,6 +163,11 @@ class Prefs(context: Context) {
         get() = sp.getInt("yt_7to30_per_day", 10)
         set(v) = sp.edit().putInt("yt_7to30_per_day", v.coerceIn(0, 999)).apply()
 
+    /** Instagram home feed posts allowed per hour (0 = feed off). */
+    var igPostsPerHour: Int
+        get() = sp.getInt("ig_posts_per_hour", 20)
+        set(v) = sp.edit().putInt("ig_posts_per_hour", v.coerceIn(0, 999)).apply()
+
     /** Times (ms since epoch) of recent views, for the per-hour limits. */
     fun ytTimes(kind: String): List<Long> =
         sp.getString("yt_times_$kind", "")!!.split(',').mapNotNull { it.toLongOrNull() }
