@@ -131,7 +131,7 @@ class LimiterAccessibilityService : AccessibilityService() {
         Browsers.URL_BAR_IDS[pkg]?.let { ids ->
             val url = readUrl(root, ids)
             if (url != null) {
-                if (AdultFilter.isAdultUrl(url) && !Release(this).appliesTo(pkg)) {
+                if (AdultFilter.isAdultUrl(url)) {
                     block(BlockActivity.REASON_ADULT, null, goBack = true)
                     return
                 }
@@ -173,7 +173,9 @@ class LimiterAccessibilityService : AccessibilityService() {
         }
 
         // 1b. Social apps: hide adult posts and ads (text on screen).
-        if (pkg in SCAN_PACKAGES && filterAdultOnScreen(root)) return
+        val igStory = pkg == IG_PACKAGE && isIgStory(root)
+        inIgStory = igStory
+        if (pkg in SCAN_PACKAGES && filterAdultOnScreen(root, gentle = igStory)) return
 
         // 2. YouTube app: per-video limits (Shorts, under 7 min, 7-30 min; long and live are free).
         if (pkg == YT_PACKAGE) {
@@ -184,6 +186,7 @@ class LimiterAccessibilityService : AccessibilityService() {
 
         // 3. Time limit for the site that is open.
         if (inInstagramEssentials(pkg)) {
+            if (igStory) { hideCover(); hideOverlay(COVER_IG_POSTS); return } // stories stay open
             limitInstagramToEssentials(root)
             return
         }
@@ -195,7 +198,10 @@ class LimiterAccessibilityService : AccessibilityService() {
         }
 
         // 3a. Instagram home feed: a set number of posts per hour.
-        if (pkg == IG_PACKAGE && !checkInstagramHome(root)) return
+        if (pkg == IG_PACKAGE) {
+            if (igStory) { hideOverlay(COVER_IG_POSTS); return } // stories: nothing is counted or closed
+            if (!checkInstagramHome(root)) return
+        }
 
         // 3b. Snapchat Spotlight is blocked completely (chats, stories, camera stay open).
         if ((pkg == SNAP_PACKAGE && isSnapSpotlight(root))) {
@@ -455,6 +461,32 @@ class LimiterAccessibilityService : AccessibilityService() {
         val out = mutableListOf<String>()
         walk(node, max) { n -> n.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let(out::add) }
         return out
+    }
+
+    // ---- Instagram stories ----------------------------------------------------------
+
+    /** True while an Instagram story is on screen (kept up to date by inspectScreen). */
+    @Volatile private var inIgStory = false
+
+    /**
+     * Instagram's story viewer. Instagram calls stories "reels" inside the app, so this
+     * looks for the story viewer's own views, and as a fallback the "Send message" reply
+     * box shown under a story with no tab bar and no Reels player on screen.
+     */
+    private fun isIgStory(root: AccessibilityNodeInfo): Boolean {
+        if (firstVisible(root, IG_STORY_VIEWER_IDS) != null) return true
+        if (firstVisible(root, IG_REELS_IDS) != null) return false
+        if (visibleBounds(root, IG_TAB_BAR_IDS).isNotEmpty()) return false
+        var reply = false
+        walk(root, 600) { n ->
+            if (reply || !n.isVisibleToUser) return@walk
+            for (cs in listOf(n.hintText, n.text)) {
+                val t = cs?.toString()?.trim() ?: continue
+                if (t.equals("Send message", true) || t.startsWith("Reply to ", true) ||
+                    t.startsWith("Send message", true)) reply = true
+            }
+        }
+        return reply
     }
 
     // ---- Reels someone sent you ------------------------------------------------------
@@ -776,6 +808,9 @@ class LimiterAccessibilityService : AccessibilityService() {
         if (imageCovered && Build.VERSION.SDK_INT < 34) return // waiting for a scroll
         if (prompt != null) return
         val root = rootInActiveWindow ?: return
+        // Instagram stories are full-screen photos of people, which the picture model
+        // misreads too often. Stories are left to the text check and the DNS filter.
+        if (pkg == IG_PACKAGE && (inIgStory || isIgStory(root))) return
         val windowId = root.windowId
         val area = Rect().also(root::getBoundsInScreen)
         scanning = true
@@ -813,7 +848,7 @@ class LimiterAccessibilityService : AccessibilityService() {
                     NsfwClassifier.Verdict.NONE -> {
                         if (windowShot) { hideOverlay(COVER_IMAGE); imageCovered = false }
                     }
-                    NsfwClassifier.Verdict.CLEAR -> closeAppForAdult()
+                    NsfwClassifier.Verdict.CLEAR -> if (!inIgStory) closeAppForAdult()
                     NsfwClassifier.Verdict.UNSURE ->
                         if (imageMutedSince == 0L) askAboutContent("image")
                 }
@@ -834,7 +869,7 @@ class LimiterAccessibilityService : AccessibilityService() {
      * that part of the screen until it has scrolled away.
      * Returns true if something adult is on screen.
      */
-    private fun filterAdultOnScreen(root: AccessibilityNodeInfo): Boolean {
+    private fun filterAdultOnScreen(root: AccessibilityNodeInfo, gentle: Boolean = false): Boolean {
         if (prompt != null) return true
         val all = StringBuilder()
         val hits = mutableListOf<AccessibilityNodeInfo>()
@@ -852,7 +887,9 @@ class LimiterAccessibilityService : AccessibilityService() {
             hideOverlay(COVER_ADULT)
             return false
         }
-        if (result.isClear) { closeAppForAdult(); return true }
+        // In Instagram stories only clearly adult text counts, and even then we ask first.
+        if (gentle && !result.isClear) { hideOverlay(COVER_ADULT); return false }
+        if (result.isClear && !gentle) { closeAppForAdult(); return true }
 
         // Not sure: ask, unless the person already said this exact text is fine.
         val key = "text:" + hits.mapNotNull { (it.text ?: it.contentDescription)?.toString() }
@@ -1080,6 +1117,16 @@ class LimiterAccessibilityService : AccessibilityService() {
         private val IG_TAB_BAR_IDS = listOf(
             "com.instagram.android:id/tab_bar",
             "com.instagram.android:id/bottom_tab_bar",
+        )
+        private val IG_STORY_VIEWER_IDS = listOf(
+            "com.instagram.android:id/reel_viewer_root",
+            "com.instagram.android:id/reel_viewer_media_container",
+            "com.instagram.android:id/reel_viewer_texture_view",
+            "com.instagram.android:id/reel_viewer_image_view",
+            "com.instagram.android:id/reel_viewer_progress_bar",
+            "com.instagram.android:id/reel_viewer_header",
+            "com.instagram.android:id/reel_viewer_title",
+            "com.instagram.android:id/story_viewer_root",
         )
         private val IG_REELS_IDS = listOf(
             "com.instagram.android:id/clips_viewer_view_pager",

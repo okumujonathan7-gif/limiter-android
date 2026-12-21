@@ -2,7 +2,6 @@ package com.limiter.app
 
 import android.content.Intent
 import android.net.VpnService
-import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import java.io.FileInputStream
@@ -40,7 +39,6 @@ class DnsVpnService : VpnService() {
             stopSelf()
             return START_NOT_STICKY
         }
-        if (intent?.action == ACTION_RELOAD) stopVpn()
         startVpn()
         return START_STICKY
     }
@@ -69,50 +67,11 @@ class DnsVpnService : VpnService() {
             // Limiter's own lookups go straight to the real network.
             builder.addDisallowedApplication(packageName)
         } catch (_: Exception) {}
-        // Release mode: Brave skips the filter. With "Block connections without VPN" on,
-        // apps left out of the VPN lose internet, so then Brave stays in and its lookups
-        // are recognised one by one instead (see answer()).
-        val release = Release(this)
-        releaseApplied = release.isActive()
-        if (releaseApplied && !(Build.VERSION.SDK_INT >= 29 && isLockdownEnabled)) {
-            for (b in Release.BRAVE) try { builder.addDisallowedApplication(b) } catch (_: Exception) {}
-        }
         val fd = builder.establish() ?: return
         tun = fd
         running = true
         isRunning = true
         thread = Thread({ loop(fd) }, "limiter-dns").also { it.start() }
-        watchRelease()
-    }
-
-    @Volatile private var releaseApplied = false
-
-    /** Rebuilds the VPN when release mode starts or ends, so Brave is in or out. */
-    private fun watchRelease() {
-        Thread({
-            while (running) {
-                try { Thread.sleep(20_000) } catch (_: InterruptedException) { break }
-                if (running && Release(this).isActive() != releaseApplied) {
-                    stopVpn(); startVpn(); break
-                }
-            }
-        }, "limiter-release").start()
-    }
-
-    private val braveUids: Set<Int> by lazy {
-        Release.BRAVE.mapNotNull { try { packageManager.getPackageUid(it, 0) } catch (_: Exception) { null } }.toSet()
-    }
-
-    /** True if this lookup came from Brave during release (Android 10+). */
-    private fun fromReleasedBrave(q: DnsPacket.Query): Boolean {
-        if (!releaseApplied || Build.VERSION.SDK_INT < 29 || braveUids.isEmpty()) return false
-        return try {
-            val cm = getSystemService(CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
-            val uid = cm.getConnectionOwnerUid(android.system.OsConstants.IPPROTO_UDP,
-                InetSocketAddress(InetAddress.getByAddress(q.srcIp), q.srcPort),
-                InetSocketAddress(InetAddress.getByAddress(q.dstIp), q.dstPort))
-            uid in braveUids
-        } catch (_: Exception) { false }
     }
 
     private fun stopVpn() {
@@ -149,8 +108,6 @@ class DnsVpnService : VpnService() {
     private fun answer(q: DnsPacket.Query): ByteArray? {
         val name = q.name.lowercase().trimEnd('.')
 
-        if (fromReleasedBrave(q)) return forward(q.dns, OPEN_UPSTREAMS)
-
         if (AdultFilter.isAdultHost(name)) return DnsPacket.nxdomain(q.dns)
 
         val safeTarget = safeSearchTarget(name)
@@ -177,8 +134,8 @@ class DnsVpnService : VpnService() {
         return null
     }
 
-    private fun forward(dns: ByteArray, upstreams: List<String> = UPSTREAMS): ByteArray? {
-        for (upstream in upstreams) {
+    private fun forward(dns: ByteArray): ByteArray? {
+        for (upstream in UPSTREAMS) {
             try {
                 DatagramSocket().use { s ->
                     protect(s)
@@ -197,14 +154,11 @@ class DnsVpnService : VpnService() {
     companion object {
         private const val TAG = "LimiterDns"
         const val ACTION_STOP = "com.limiter.app.STOP_VPN"
-        const val ACTION_RELOAD = "com.limiter.app.RELOAD_VPN"
         private const val VPN_ADDRESS = "10.111.222.1"
         private const val FAKE_DNS = "10.111.222.2"
 
         /** Cloudflare for Families: blocks malware and adult content. */
         private val UPSTREAMS = listOf("1.1.1.3", "1.0.0.3")
-        /** Plain Cloudflare, used only for Brave during release mode. */
-        private val OPEN_UPSTREAMS = listOf("1.1.1.1", "1.0.0.1")
 
         private val YOUTUBE_HOSTS = setOf(
             "www.youtube.com", "m.youtube.com", "youtubei.googleapis.com",

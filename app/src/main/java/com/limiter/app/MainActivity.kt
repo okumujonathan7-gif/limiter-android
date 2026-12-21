@@ -62,7 +62,7 @@ class MainActivity : Activity() {
             label("Tap the top of an app's card to change its daily time. Lowering is always free; raising needs the PIN.",
                 13f, Palette.MUTED).apply { setPadding(dp(4), dp(2), 0, 0) }) +
             Sites.ALL.map { appArea(it, anim) } + Sites.UNLIMITED.map { freeArea(it) } +
-            listOf(releaseCard(), generalCard(), pinCard(), versionFooter(), tipFooter())
+            listOf(generalCard(), pinCard(), versionFooter(), tipFooter())
         blocks.forEachIndexed { i, v ->
             content.addView(v)
             if (anim) v.popIn(i)
@@ -116,87 +116,6 @@ class MainActivity : Activity() {
         }
         hero.addView(ring)
         return hero
-    }
-
-    // ---- Release mode (Brave only) ------------------------------------------------
-
-    private fun releaseCard(): View {
-        val r = Release(this)
-        val now = System.currentTimeMillis()
-        val c = card().apply {
-            background = gradient(Color.parseColor("#3B1D5C"), Color.parseColor("#5C1D3F"), dp(24).toFloat())
-        }
-        c.addView(title("🕊️  Release mode"))
-        c.addView(label("Once every 5 days you can choose a 24-hour window where Brave isn't filtered. " +
-            "Only Brave: every other app and browser stays protected.", 13f, Color.parseColor("#F1D9FF")))
-
-        // Pass stats: the point is to let it go by.
-        val stats = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(12), 0, dp(6))
-        }
-        for ((n, l) in listOf(r.currentStreak() to "in a row", r.totalPasses() to "passed", r.bestStreak() to "best")) {
-            val col = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            col.addView(label("$n", 26f, Palette.MINT, bold = true).apply { gravity = Gravity.CENTER })
-            col.addView(label(l, 12f, Color.parseColor("#F1D9FF")).apply { gravity = Gravity.CENTER })
-            stats.addView(col)
-        }
-        c.addView(stats)
-        c.addView(label("💪 Every 5 days it's available and you let it pass, it counts.", 12f, Palette.MUTED))
-
-        when {
-            r.isActive() -> {
-                c.addView(label("Release is on until ${clock(r.activeUntil)} ${dayOf(r.activeUntil)}", 16f, Palette.SUN, bold = true)
-                    .apply { setPadding(0, dp(12), 0, dp(6)) })
-                c.addView(pillButton("End release now", Palette.MINT, Palette.SKY) {
-                    r.endNow()
-                    reloadVpn()
-                    Toast.makeText(this, "Release ended. Brave is filtered again. 🛡️", Toast.LENGTH_LONG).show()
-                    render()
-                })
-            }
-            r.isAvailable() -> {
-                c.addView(label("Available now. Letting it pass keeps your streak going.", 15f, Palette.SUN, bold = true)
-                    .apply { setPadding(0, dp(12), 0, dp(6)) })
-                c.addView(smallButton("Start 24-hour release for Brave") {
-                    dialog().setTitle("Start release mode?")
-                        .setMessage("For 24 hours, Brave won't be filtered. Everything else stays protected. " +
-                            "After that, release locks for 5 days, and your pass streak (${r.currentStreak()}) goes back to 0.")
-                        .setPositiveButton("Start") { _, _ ->
-                            r.start(); reloadVpn()
-                            Toast.makeText(this, "Release on for 24 hours (Brave only)", Toast.LENGTH_LONG).show()
-                            render()
-                        }
-                        .setNegativeButton("Let it pass 💪", null).show()
-                })
-            }
-            else -> {
-                val left = r.availableFrom - now
-                val d = left / (24 * 3_600_000L)
-                val h = (left / 3_600_000L) % 24
-                c.addView(label("🔒 Locked. Next release in ${if (d > 0) "${d}d " else ""}${h}h (${dayOf(r.availableFrom)} ${clock(r.availableFrom)})",
-                    15f, Color.WHITE, bold = true).apply { setPadding(0, dp(12), 0, 0) })
-            }
-        }
-        return c
-    }
-
-    private fun reloadVpn() {
-        if (DnsVpnService.isRunning) startService(Intent(this, DnsVpnService::class.java).setAction(DnsVpnService.ACTION_RELOAD))
-    }
-
-    private fun dayOf(ms: Long): String {
-        val d = java.time.Instant.ofEpochMilli(ms).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
-        val today = java.time.LocalDate.now()
-        return when (d) {
-            today -> "today"
-            today.plusDays(1) -> "tomorrow"
-            else -> d.format(java.time.format.DateTimeFormatter.ofPattern("EEE d MMM"))
-        }
     }
 
     // ---- Updates ---------------------------------------------------------------
