@@ -131,7 +131,7 @@ class LimiterAccessibilityService : AccessibilityService() {
         Browsers.URL_BAR_IDS[pkg]?.let { ids ->
             val url = readUrl(root, ids)
             if (url != null) {
-                if (AdultFilter.isAdultUrl(url)) {
+                if (AdultFilter.isAdultUrl(url) && !Release(this).appliesTo(pkg)) {
                     block(BlockActivity.REASON_ADULT, null, goBack = true)
                     return
                 }
