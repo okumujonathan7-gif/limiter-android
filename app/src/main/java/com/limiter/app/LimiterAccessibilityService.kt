@@ -64,6 +64,7 @@ class LimiterAccessibilityService : AccessibilityService() {
         scanExecutor.shutdownNow()
         try { classifier?.close() } catch (_: Exception) {}
         covers.keys.toList().forEach(::hideOverlay)
+        dismissPrompt()
         super.onDestroy()
     }
 
@@ -73,6 +74,7 @@ class LimiterAccessibilityService : AccessibilityService() {
         val pkg = event.packageName?.toString() ?: return
         // Our own feed cover is not a real screen change.
         if (pkg == packageName && covers.isNotEmpty() && event.className?.toString() == "android.widget.TextView") return
+        if (pkg == packageName && prompt != null) return // our own question window
         if (pkg in IGNORED_PACKAGES || pkg.contains("inputmethod") || pkg.contains("keyboard")) return
 
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg != currentPkg) {
@@ -81,9 +83,16 @@ class LimiterAccessibilityService : AccessibilityService() {
             currentSite = if (pkg == packageName) null else Sites.byPackage(pkg)
             if (pkg != IG_PACKAGE) hideCover()
             if (pkg !in SCAN_PACKAGES) { hideOverlay(COVER_ADULT); hideOverlay(COVER_IMAGE); imageCovered = false }
+            if (pkg != packageName && pkg != "com.android.systemui") { dismissPrompt(); imageMutedSince = 0L }
             lastContentCheck = 0
         }
         if (pkg != currentPkg) return
+
+        if (imageMutedSince != 0L && SystemClock.elapsedRealtime() - imageMutedSince > 3000 &&
+            (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED ||
+                event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)) {
+            imageMutedSince = 0L
+        }
 
         // Picture scanner (Android 11-13): the cover is in the screenshot, so once the
         // person scrolls or swipes, lift it and check the new screen.
@@ -643,6 +652,7 @@ class LimiterAccessibilityService : AccessibilityService() {
         if (pkg !in SCAN_PACKAGES) return
         if (!(getSystemService(POWER_SERVICE) as PowerManager).isInteractive) return
         if (imageCovered && Build.VERSION.SDK_INT < 34) return // waiting for a scroll
+        if (prompt != null) return
         val root = rootInActiveWindow ?: return
         val windowId = root.windowId
         val area = Rect().also(root::getBoundsInScreen)
@@ -677,11 +687,14 @@ class LimiterAccessibilityService : AccessibilityService() {
             bmp.recycle()
             handler.post {
                 if (currentPkg != pkg) return@post
-                if (hit == null) {
-                    if (windowShot) { hideOverlay(COVER_IMAGE); imageCovered = false }
-                    return@post
+                when (hit) {
+                    NsfwClassifier.Verdict.NONE -> {
+                        if (windowShot) { hideOverlay(COVER_IMAGE); imageCovered = false }
+                    }
+                    NsfwClassifier.Verdict.CLEAR -> closeAppForAdult()
+                    NsfwClassifier.Verdict.UNSURE ->
+                        if (imageMutedSince == 0L) askAboutContent("image")
                 }
-                closeAppForAdult()
             }
         } catch (_: Throwable) {
         } finally {
@@ -700,6 +713,7 @@ class LimiterAccessibilityService : AccessibilityService() {
      * Returns true if something adult is on screen.
      */
     private fun filterAdultOnScreen(root: AccessibilityNodeInfo): Boolean {
+        if (prompt != null) return true
         val all = StringBuilder()
         val hits = mutableListOf<AccessibilityNodeInfo>()
         walk(root, 1500) { n ->
@@ -716,9 +730,73 @@ class LimiterAccessibilityService : AccessibilityService() {
             hideOverlay(COVER_ADULT)
             return false
         }
+        if (result.isClear) { closeAppForAdult(); return true }
 
-        closeAppForAdult()
+        // Not sure: ask, unless the person already said this exact text is fine.
+        val key = "text:" + hits.mapNotNull { (it.text ?: it.contentDescription)?.toString() }
+            .sorted().joinToString("|").hashCode()
+        if (key in allowedContent) return false
+        askAboutContent(key)
         return true
+    }
+
+    // ---- "Was this adult content?" -------------------------------------------------
+
+    /** Things the person said were fine (text) for this session. */
+    private val allowedContent = LinkedHashSet<String>()
+    /** After "No" for a picture, don't ask again until the screen changes. */
+    private var imageMutedSince = 0L
+    private var prompt: View? = null
+
+    private fun askAboutContent(key: String) {
+        if (prompt != null) return
+        val wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        val pkg = currentPkg
+        val app = Sites.byPackage(pkg)?.name ?: "this app"
+        val box = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(28), dp(28), dp(28), dp(28))
+            background = gradient(Palette.BG_TOP, Palette.BG_BOTTOM, 0f,
+                android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM)
+            isClickable = true
+        }
+        box.addView(label("🤔", 56f).apply { gravity = Gravity.CENTER })
+        box.addView(label("Was this adult content?", 24f, Color.WHITE, bold = true).apply {
+            gravity = Gravity.CENTER; setPadding(0, dp(10), 0, dp(6))
+        })
+        box.addView(label("Limiter wasn't sure, so it paused $app. Your answer decides.",
+            15f, Palette.MUTED).apply { gravity = Gravity.CENTER; setPadding(0, 0, 0, dp(22)) })
+        fun full(v: View) = v.apply {
+            layoutParams = android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) }
+        }
+        box.addView(full(pillButton("Yes, close $app", Palette.PINK, Palette.SUN) {
+            dismissPrompt()
+            closeAppForAdult()
+        }))
+        box.addView(full(pillButton("No, keep watching", Palette.MINT, Palette.SKY) {
+            dismissPrompt()
+            if (key.startsWith("text:")) {
+                allowedContent.add(key)
+                if (allowedContent.size > 300) allowedContent.remove(allowedContent.first())
+            } else {
+                imageMutedSince = SystemClock.elapsedRealtime()
+            }
+        }))
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.OPAQUE)
+        try { wm.addView(box, lp); prompt = box; box.popIn(0) } catch (_: Exception) {}
+    }
+
+    private fun dismissPrompt() {
+        val v = prompt ?: return
+        prompt = null
+        try { (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(v) } catch (_: Exception) {}
     }
 
     /** Adult post, ad or picture found: close the app and say why. */
@@ -728,6 +806,7 @@ class LimiterAccessibilityService : AccessibilityService() {
         lastBlockAt = now
         hideOverlay(COVER_ADULT)
         hideOverlay(COVER_IMAGE)
+        dismissPrompt()
         imageCovered = false
         val site = Sites.byPackage(currentPkg)
         performGlobalAction(GLOBAL_ACTION_HOME)

@@ -33,6 +33,8 @@ object ScreenTextFilter {
 
     data class Result(val score: Int, val terms: List<String>) {
         val isAdult get() = score >= 2
+        /** Several clear adult terms together: no need to ask. */
+        val isClear get() = score >= 4
     }
 
     fun normalize(text: String): String =

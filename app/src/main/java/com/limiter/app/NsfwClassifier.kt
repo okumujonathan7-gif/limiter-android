@@ -15,8 +15,18 @@ import java.nio.channels.FileChannel
  */
 class NsfwClassifier(context: Context) : AutoCloseable {
 
+    /** CLEAR: obviously adult, close the app. UNSURE: ask the person. NONE: fine. */
+    enum class Verdict { NONE, UNSURE, CLEAR }
+
     data class Scores(val drawings: Float, val hentai: Float, val neutral: Float, val porn: Float, val sexy: Float) {
-        val isAdult: Boolean get() = porn + hentai >= ADULT_THRESHOLD || sexy >= SEXY_THRESHOLD
+        val verdict: Verdict get() = when {
+            // Only real photos the model is very sure about count as clear. Drawn content
+            // (manga, anime, art) is never "clear", because normal manga is often mistaken
+            // for hentai; those get the question instead.
+            porn >= CLEAR_PORN && drawings + hentai < 0.3f -> Verdict.CLEAR
+            porn + hentai >= UNSURE_ADULT || sexy >= UNSURE_SEXY -> Verdict.UNSURE
+            else -> Verdict.NONE
+        }
     }
 
     private val interpreter: Interpreter
@@ -52,21 +62,23 @@ class NsfwClassifier(context: Context) : AutoCloseable {
      * picture in a feed isn't drowned out by the rest of the screen.
      * Returns the part of the screen (in bitmap coordinates) that is adult, or null.
      */
-    fun findAdult(screen: Bitmap): Rect? {
+    fun findAdult(screen: Bitmap): Verdict {
         val w = screen.width
         val h = screen.height
-        if (w < 50 || h < 50) return null
-        if (classify(screen).isAdult) return Rect(0, 0, w, h)
+        if (w < 50 || h < 50) return Verdict.NONE
+        var worst = classify(screen).verdict
+        if (worst == Verdict.CLEAR) return worst
         val side = minOf(w, h)
         val steps = maxOf(1, Math.ceil((h - side).toDouble() / (side * 0.6)).toInt())
         for (i in 0..steps) {
             val top = if (steps == 0) 0 else ((h - side).toLong() * i / steps).toInt()
             val tile = Bitmap.createBitmap(screen, 0, top, side, side)
-            val adult = classify(tile).isAdult
+            val v = classify(tile).verdict
             tile.recycle()
-            if (adult) return Rect(0, top, w, top + side)
+            if (v > worst) worst = v
+            if (worst == Verdict.CLEAR) break
         }
-        return null
+        return worst
     }
 
     override fun close() = interpreter.close()
@@ -74,7 +86,8 @@ class NsfwClassifier(context: Context) : AutoCloseable {
     companion object {
         private const val MODEL = "nsfw_mobilenet_v2.tflite"
         private const val SIZE = 224
-        const val ADULT_THRESHOLD = 0.6f
-        const val SEXY_THRESHOLD = 0.85f
+        const val CLEAR_PORN = 0.92f
+        const val UNSURE_ADULT = 0.7f
+        const val UNSURE_SEXY = 0.9f
     }
 }
