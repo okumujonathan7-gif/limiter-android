@@ -205,6 +205,11 @@ class LimiterAccessibilityService : AccessibilityService() {
             limitInstagramToEssentials(root)
             return
         }
+        val tt = Sites.byKey("tiktok")!!
+        if (pkg in TIKTOK_PACKAGES && prefs.limitMinutes(tt) > 0 && prefs.isOverLimit(tt)) {
+            tiktokAfterLimit(root, tiktokStory)
+            return
+        }
         currentSite?.let { site ->
             if (prefs.isOverLimit(site) && !(site.key == "youtube" && ytFreeVideo)) {
                 block(BlockActivity.REASON_TIME, site, goBack = false)
@@ -294,6 +299,7 @@ class LimiterAccessibilityService : AccessibilityService() {
         if (remaining <= 0) {
             if (inInstagramEssentials(currentPkg)) return
             if (currentPkg == YT_PACKAGE) return // the app stays open; youtubeAfterLimit handles it
+            if (currentPkg in TIKTOK_PACKAGES && prefs.limitMinutes(site) > 0) return // messages stay open; tiktokAfterLimit handles it
             if (site.key == "youtube" && ytFreeVideo) return // handled on screen, app stays open
             block(BlockActivity.REASON_TIME, site, goBack = false)
         } else if (remaining <= 5 * 60_000L && warned.add(site.key + java.time.LocalDate.now())) {
@@ -694,12 +700,49 @@ class LimiterAccessibilityService : AccessibilityService() {
         val now = SystemClock.elapsedRealtime()
         if (now - lastBlockAt < 1500) return
         lastBlockAt = now
-        performGlobalAction(GLOBAL_ACTION_BACK)
-        startActivity(Intent(this, BlockActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            .putExtra(BlockActivity.EXTRA_REASON, BlockActivity.REASON_YT_QUOTA)
-            .putExtra(BlockActivity.EXTRA_SITE, siteKey)
-            .putExtra(BlockActivity.EXTRA_MESSAGE, message))
+        // Step out of just that video and stay in the app; the rest of it still works.
+        if (currentPkg in TIKTOK_PACKAGES) tiktokToInbox() else performGlobalAction(GLOBAL_ACTION_BACK)
+        val rest = if (siteKey == "youtube") "Livestreams and videos of 20 minutes or more still play."
+            else "The rest of the app still works."
+        toast("⏳ " + message.substringBefore("\n\n") + " " + rest)
+    }
+
+    /**
+     * Leaves a TikTok video without leaving TikTok: taps the Inbox tab (messages still
+     * work). Back would close the app from the For You feed, so it is only a fallback.
+     */
+    private fun tiktokToInbox() {
+        val root = rootInActiveWindow ?: return
+        val screen = Rect().also(root::getBoundsInScreen)
+        val tab = (root.findAccessibilityNodeInfosByText("Inbox") + root.findAccessibilityNodeInfosByText("Messages"))
+            .firstOrNull { n ->
+                val r = Rect().also(n::getBoundsInScreen)
+                n.isVisibleToUser && r.top > screen.top + screen.height() * 4 / 5
+            }
+        var target = tab
+        var depth = 0
+        while (target != null && !target.isClickable && depth < 5) { target = target.parent; depth++ }
+        if (target?.performAction(AccessibilityNodeInfo.ACTION_CLICK) != true) performGlobalAction(GLOBAL_ACTION_BACK)
+    }
+
+    /**
+     * TikTok after its daily time is used up: messages, chats and your profile stay
+     * open, and a video someone sent you can be watched. Every other video, story or
+     * live moves you to the Inbox.
+     */
+    private fun tiktokAfterLimit(root: AccessibilityNodeInfo, story: Boolean) {
+        val video = if (story) root else videoPager(root, label = null)
+        if (video == null) { sharedReel = null; return }
+        if (!story && isSharedReel(ShortFeed.TIKTOK, collectTexts(video, 250))) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastBlockAt < 1500 || !safeToAct()) return
+        lastBlockAt = now
+        tiktokToInbox()
+        val tt = Sites.byKey("tiktok")!!
+        val until = java.time.Instant.ofEpochMilli(maxOf(prefs.lockedUntil(tt), System.currentTimeMillis()))
+            .atZone(java.time.ZoneId.systemDefault()).toLocalTime()
+            .format(java.time.format.DateTimeFormatter.ofPattern("h:mm a"))
+        toast("⏳ TikTok time is used up until $until. Messages and videos sent to you still work.")
     }
 
     /**
@@ -1222,6 +1265,7 @@ class LimiterAccessibilityService : AccessibilityService() {
         private const val IG_POST_AUTHOR = "com.instagram.android:id/row_feed_photo_profile_name"
         private const val COVER_IG_POSTS = "ig_posts"
         private val TIKTOK_STORY_WORD = Regex("\\bstor(y|ies)\\b")
+        private val TIKTOK_PACKAGES get() = Sites.byKey("tiktok")!!.packages
         private val SHAREABLE = setOf(ShortFeed.IG_REELS, ShortFeed.TIKTOK)
         private val IG_DM_IDS = listOf(
             "com.instagram.android:id/row_thread_composer_edittext",
