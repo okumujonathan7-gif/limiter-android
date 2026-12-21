@@ -1,1 +1,1 @@
-{"versionCode": 8, "name": "Limiter 1.8", "notes": "Release mode removed. Instagram stories no longer get closed: they are never counted or covered, and the picture scanner skips them.", "apk": "Limiter.apk"}
+{"versionCode": 9, "name": "Limiter 1.9", "notes": "Strict mode now stays on for 6 hours after you switch it on, even with the PIN.", "apk": "Limiter.apk"}
