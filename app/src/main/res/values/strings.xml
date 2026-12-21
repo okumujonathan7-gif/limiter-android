@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Limiter</string>
+    <string name="accessibility_label">Limiter</string>
+    <string name="accessibility_description">Limiter uses this to see which app or website is on screen, so it can count your time on Instagram, YouTube, TikTok, X, Reddit and Facebook, stop them when your daily limit is used up, and block adult websites. Nothing is sent anywhere; everything stays on this phone.</string>
+    <string name="admin_description">Uninstall protection. Limiter asks for nothing else. With this on, Limiter has to be switched off here before it can be uninstalled.</string>
+</resources>
