@@ -1,1 +1,1 @@
-{"versionCode": 4, "name": "Limiter 1.4", "notes": "Fewer false alarms. Limiter now only closes an app for clear adult content. When it isn't sure (like manga or anime), it asks you, and you choose: close the app, or keep watching.", "apk": "Limiter.apk"}
+{"versionCode": 5, "name": "Limiter 1.5", "notes": "Checking for updates now tells you what it found, shows when it's downloading, and says clearly if it couldn't connect. It also checks every hour instead of every 6.", "apk": "Limiter.apk"}
