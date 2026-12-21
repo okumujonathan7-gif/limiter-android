@@ -167,7 +167,8 @@ class LimiterAccessibilityService : AccessibilityService() {
         }
 
         // 1a. Remember chats, so a reel opened from one can be watched.
-        if ((pkg == IG_PACKAGE || pkg in Sites.byKey("tiktok")!!.packages) && isDmChat(root, pkg)) {
+        val tiktokStory = pkg in Sites.byKey("tiktok")!!.packages && isTikTokStory(root)
+        if ((pkg == IG_PACKAGE || pkg in Sites.byKey("tiktok")!!.packages) && !tiktokStory && isDmChat(root, pkg)) {
             dmSeenAt[pkg] = SystemClock.elapsedRealtime()
             sharedReel = null
         }
@@ -220,10 +221,14 @@ class LimiterAccessibilityService : AccessibilityService() {
             "com.facebook.katana", "com.facebook.lite" ->
                 (firstVisible(root, FB_REELS_IDS) ?: videoPager(root, label = "reels"))
                     ?.let { ShortFeed.FB_REELS to it }
-            in Sites.byKey("tiktok")!!.packages -> videoPager(root, label = null)?.let { ShortFeed.TIKTOK to it }
+            // TikTok stories are free: only videos count towards the hourly TikToks.
+            in Sites.byKey("tiktok")!!.packages ->
+                if (tiktokStory) null else videoPager(root, label = null)?.let { ShortFeed.TIKTOK to it }
             else -> null
         }
-        if (feed == null) {
+        if (tiktokStory) {
+            // Leave the last video remembered, so going back to it isn't counted again.
+        } else if (feed == null) {
             ShortFeed.values().filter { it != ShortFeed.YT_SHORTS }.forEach { lastFeedTexts.remove(it) }
             sharedReel = null
         } else {
@@ -487,6 +492,35 @@ class LimiterAccessibilityService : AccessibilityService() {
             }
         }
         return reply
+    }
+
+    /**
+     * TikTok's story viewer. Stories have a "story" label at the top (or say "story" in
+     * their descriptions) and a reply box under them; videos have neither (their box,
+     * when there is one, says "Add comment").
+     */
+    private fun isTikTokStory(root: AccessibilityNodeInfo): Boolean {
+        val screen = Rect().also(root::getBoundsInScreen)
+        var story = false
+        walk(root, 900) { n ->
+            if (story || !n.isVisibleToUser) return@walk
+            val words = listOfNotNull(n.text, n.contentDescription, n.hintText, n.viewIdResourceName)
+                .joinToString(" ") { it.toString().lowercase() }
+            if (words.isBlank() || "comment" in words) return@walk
+            if (n.isEditable && ("reply" in words || "message" in words)) {
+                val r = Rect().also(n::getBoundsInScreen)
+                if (r.top > screen.top + screen.height() / 2) story = true
+            }
+            val id = n.viewIdResourceName?.lowercase() ?: ""
+            if ("story_" in id || "_story" in id) story = true
+            // A "story" label near the top. Captions (at the bottom) saying "story" don't count.
+            val label = listOfNotNull(n.text, n.contentDescription).joinToString(" ").lowercase()
+            if (TIKTOK_STORY_WORD.containsMatchIn(label)) {
+                val r = Rect().also(n::getBoundsInScreen)
+                if (r.bottom < screen.top + screen.height() / 4) story = true
+            }
+        }
+        return story
     }
 
     // ---- Reels someone sent you ------------------------------------------------------
@@ -1081,6 +1115,7 @@ class LimiterAccessibilityService : AccessibilityService() {
         private const val IG_FEED_TAB = "com.instagram.android:id/feed_tab"
         private const val IG_POST_AUTHOR = "com.instagram.android:id/row_feed_photo_profile_name"
         private const val COVER_IG_POSTS = "ig_posts"
+        private val TIKTOK_STORY_WORD = Regex("\\bstor(y|ies)\\b")
         private val SHAREABLE = setOf(ShortFeed.IG_REELS, ShortFeed.TIKTOK)
         private val IG_DM_IDS = listOf(
             "com.instagram.android:id/row_thread_composer_edittext",

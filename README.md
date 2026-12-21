@@ -13,7 +13,7 @@ Limits daily time on **Instagram, YouTube, TikTok, X, Reddit and Facebook** and 
 | SafeSearch locked on | Google, Bing and DuckDuckGo are forced to SafeSearch at DNS level. |
 | YouTube Restricted Mode | Forced via DNS (app and web). Can be turned off in settings. |
 | YouTube video limits (YouTube app) | Shorts: 5 per hour. Videos under 7 min: 5 per hour. Videos 7–30 min: 10 per day. Livestreams and videos over 30 min: no limit, and they don't use up YouTube time. Numbers can be changed in the app; 0 turns that kind off. Shorts opened in a browser count too. |
-| Reels and TikToks per hour | Instagram Reels, Facebook Reels and TikTok videos: 10 per hour each (changeable; 0 turns them off). Instagram/Facebook step back out of Reels and the rest of the app keeps working; TikTok shows the block screen. |
+| Reels and TikToks per hour | Instagram Reels, Facebook Reels and TikTok videos: 10 per hour each (changeable; 0 turns them off). Instagram/Facebook step back out of Reels and the rest of the app keeps working; TikTok shows the block screen. TikTok stories are never counted or blocked, only videos. |
 | Sent reels | A reel (Instagram) or video (TikTok) opened from a chat can always be watched, even with the limit used up, and isn't counted. Swiping to another one applies the normal limits. |
 | Instagram stories | Always open. Stories are never counted or covered, and the picture scanner skips them (it misread photos of people). Only clearly adult text in a story brings up the "Was this adult content?" question. |
 | Instagram home feed | 20 posts per hour (changeable). Ads and suggested-account cards don't count. When used up, new posts are covered; stories, DMs and posting still work. |
