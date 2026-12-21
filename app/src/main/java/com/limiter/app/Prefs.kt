@@ -208,9 +208,28 @@ class Prefs(context: Context) {
     fun unlockUninstall() = sp.edit().putLong("uninstall_ok_until", System.currentTimeMillis() + 5 * 60_000L).apply()
     fun uninstallUnlocked(): Boolean = sp.getLong("uninstall_ok_until", 0L) > System.currentTimeMillis()
 
+    /**
+     * Strict mode. Once switched on it stays on for [STRICT_LOCK_HOURS] hours: switching it
+     * off before then is refused (even with the PIN).
+     */
     var strictMode: Boolean
         get() = sp.getBoolean("strict_mode", false)
-        set(v) = sp.edit().putBoolean("strict_mode", v).apply()
+        set(v) {
+            if (v == strictMode) return
+            if (!v && strictLockedUntil() != null) return
+            sp.edit().putBoolean("strict_mode", v)
+                .putLong("strict_since", if (v) System.currentTimeMillis() else 0L).apply()
+        }
+
+    /** When strict mode may be switched off again, or null if it can be now. */
+    fun strictLockedUntil(now: Long = System.currentTimeMillis()): Long? {
+        if (!strictMode) return null
+        val since = sp.getLong("strict_since", 0L)
+        if (since <= 0L) return null // switched on before this rule existed
+        val until = since + STRICT_LOCK_HOURS * 3_600_000L
+        // A clock set backwards doesn't shorten the lock, it just keeps it until then.
+        return if (now < until) until else null
+    }
 
     // ---- PIN lock -----------------------------------------------------------
 
@@ -225,6 +244,7 @@ class Prefs(context: Context) {
 
     companion object {
         const val NO_LIMIT = -1
+        const val STRICT_LOCK_HOURS = 6
         const val RESET_HOURS = 6
     }
 

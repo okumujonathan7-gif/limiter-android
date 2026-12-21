@@ -27,7 +27,7 @@ Limits daily time on **Instagram, YouTube, TikTok, X, Reddit and Facebook** and 
 | An area for each app | Every app has its own card in Limiter with its time limit, its own rules, and the adult-blocker status. |
 | Adult URLs in browsers | Address bar is checked too (e.g. NSFW subreddits, adult search terms). |
 | PIN lock | Settings and turning the blocker off need a PIN. Best if someone you trust sets it. |
-| Strict mode | Sends you home if you open Limiter's uninstall / force-stop / accessibility-off / VPN-off screens in Settings. |
+| Strict mode | Sends you home if you open Limiter's uninstall / force-stop / accessibility-off / VPN-off screens in Settings. Once switched on it stays on for 6 hours, even with the PIN. |
 
 ## Install
 

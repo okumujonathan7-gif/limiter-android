@@ -581,12 +581,34 @@ class MainActivity : Activity() {
             c.addView(toggle("📷 Picture scanner", "Checks pictures and videos in social apps on the phone itself and hides adult ones, even with no words. Nothing is saved or sent.",
                 prefs.imageScanner) { prefs.imageScanner = it })
         } else c.addView(note("📷 The picture scanner needs Android 11 or newer."))
-        c.addView(toggle("🔒 Strict mode", "Stops Limiter being switched off or uninstalled in Settings.",
-            prefs.strictMode) { prefs.strictMode = it })
+        val strictUntil = prefs.strictLockedUntil()
+        c.addView(toggle("🔒 Strict mode",
+            "Stops Limiter being switched off or uninstalled in Settings. Once on, it stays on for ${Prefs.STRICT_LOCK_HOURS} hours." +
+                (strictUntil?.let { "\n⏳ Locked on until ${clock(it)}" + (if (date(it) != date(System.currentTimeMillis())) " (${date(it)})" else "") + "." } ?: ""),
+            prefs.strictMode) { on -> setStrict(on) })
         c.addView(note("🧱 Uninstalling or switching Limiter off takes a 60-second pause and a typed sentence (the PIN in strict mode)."))
         c.addView(note("⏰ When an app's time runs out it locks for ${Prefs.RESET_HOURS} hours, then you get a fresh allowance."))
         c.addView(note("🛡️ Adult sites, posts and ads are blocked in every app and browser while the blocker is on. Google, Bing & DuckDuckGo stay on SafeSearch."))
         return c
+    }
+
+    private fun setStrict(on: Boolean) {
+        if (!on) {
+            val until = prefs.strictLockedUntil()
+            if (until != null) {
+                Toast.makeText(this, "🔒 Strict mode stays on until ${clock(until)}", Toast.LENGTH_LONG).show()
+            } else prefs.strictMode = false
+            render()
+            return
+        }
+        dialog()
+            .setTitle("🔒 Turn on strict mode?")
+            .setMessage("Strict mode can't be switched off for ${Prefs.STRICT_LOCK_HOURS} hours, not even with the PIN. " +
+                "It would stay on until ${clock(System.currentTimeMillis() + Prefs.STRICT_LOCK_HOURS * 3_600_000L)}.")
+            .setPositiveButton("Turn on") { _, _ -> prefs.strictMode = true; render() }
+            .setNegativeButton("Cancel") { _, _ -> render() }
+            .setOnCancelListener { render() }
+            .show()
     }
 
     private fun date(ms: Long): String =
