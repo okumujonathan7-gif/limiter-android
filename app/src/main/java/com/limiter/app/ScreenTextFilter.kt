@@ -55,6 +55,24 @@ object ScreenTextFilter {
         return Result(score, found)
     }
 
+    /**
+     * Scores a whole screen, one text at a time. A screen is adult when one text is
+     * (score 2+). It is clear only when one text alone scores 4+, or two separate texts
+     * are each adult. Mild words spread over different titles never add up.
+     */
+    fun scoreScreen(texts: List<String>): Result {
+        val results = texts.map(::score).filter { it.score > 0 }
+        val adult = results.filter { it.score >= 2 }
+        val best = results.maxByOrNull { it.score } ?: return Result(0, emptyList())
+        val terms = adult.flatMap { it.terms }.distinct().ifEmpty { best.terms }
+        val score = when {
+            best.score >= 4 || adult.size >= 2 -> maxOf(4, best.score)
+            adult.isNotEmpty() -> best.score
+            else -> minOf(best.score, 1)
+        }
+        return Result(score, terms)
+    }
+
     /** Matches only on terms that a single node holds, used to find where on screen it is. */
     fun nodeHasTerm(text: String): Boolean {
         val t = normalize(text)

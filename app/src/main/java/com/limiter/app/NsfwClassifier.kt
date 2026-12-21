@@ -86,7 +86,7 @@ class NsfwClassifier(context: Context) : AutoCloseable {
     companion object {
         private const val MODEL = "nsfw_mobilenet_v2.tflite"
         private const val SIZE = 224
-        const val CLEAR_PORN = 0.92f
+        const val CLEAR_PORN = 0.96f
         const val UNSURE_ADULT = 0.7f
         const val UNSURE_SEXY = 0.9f
     }

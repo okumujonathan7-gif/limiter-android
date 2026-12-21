@@ -39,7 +39,8 @@ class BlockActivity : Activity() {
                 } ?: "")
             REASON_ADULT -> Triple("🛡️", "Blocked", "This page has adult content, so Limiter stopped it.")
             REASON_ADULT_IN_APP -> Triple("🛡️", "Adult content found",
-                "Limiter closed ${site?.name ?: "the app"} because adult content came up. You can open it again whenever you're ready.")
+                "Limiter closed ${site?.name ?: "the app"} because adult content came up. You can open it again whenever you're ready." +
+                    (intent.getStringExtra(EXTRA_MESSAGE)?.let { "\n\n$it" } ?: ""))
             REASON_SHORTS -> Triple("⚡", "Shorts are blocked", "You can still watch regular YouTube videos.")
             REASON_REELS -> Triple("🎞️", "Reels are blocked", "The rest of the app still works.")
             REASON_YT_QUOTA -> Triple(site?.let { Palette.brand(it.key).third } ?: "🎬",

@@ -77,7 +77,13 @@ class LimiterAccessibilityService : AccessibilityService() {
         if (pkg == packageName && prompt != null) return // our own question window
         if (pkg in IGNORED_PACKAGES || pkg.contains("inputmethod") || pkg.contains("keyboard")) return
 
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg != currentPkg) {
+        if (pkg != currentPkg && (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+                event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)) {
+            // Picture-in-picture players, pop-ups and background apps also send events.
+            // Only switch when this app is really the one in front, so its rules never run
+            // on another app's screen (that closed apps like Claude by mistake).
+            val front = frontPackage()
+            if (pkg != packageName && front != pkg) return
             tick() // book the time spent so far on the previous app
             currentPkg = pkg
             currentSite = if (pkg == packageName) null else Sites.byPackage(pkg)
@@ -111,6 +117,7 @@ class LimiterAccessibilityService : AccessibilityService() {
         lastContentCheck = now
 
         val root = rootInActiveWindow ?: return
+        if (root.packageName?.toString() != pkg) return // another app's window is in front
         try {
             inspectScreen(pkg, root)
         } finally {
@@ -207,7 +214,7 @@ class LimiterAccessibilityService : AccessibilityService() {
         // 3b. Snapchat Spotlight is blocked completely (chats, stories, camera stay open).
         if ((pkg == SNAP_PACKAGE && isSnapSpotlight(root))) {
             val now = SystemClock.elapsedRealtime()
-            if (now - lastBlockAt > 1500) {
+            if (now - lastBlockAt > 1500 && safeToAct()) {
                 lastBlockAt = now
                 performGlobalAction(GLOBAL_ACTION_BACK)
                 toast("👻 Spotlight is blocked. Chats, stories and the camera still work.")
@@ -266,6 +273,9 @@ class LimiterAccessibilityService : AccessibilityService() {
         val elapsed = now - lastTick
         lastTick = now
         val site = currentSite ?: return
+        // Only count time while that app is really in front.
+        val front = frontPackage()
+        if (front != null && front != currentPkg) return
         val pm = getSystemService(POWER_SERVICE) as PowerManager
         if (!pm.isInteractive) return
         // Livestreams and videos of 20 minutes or more have no limit and don't use up YouTube time.
@@ -285,7 +295,23 @@ class LimiterAccessibilityService : AccessibilityService() {
 
     private var lastBlockAt = 0L
 
+    private fun frontPackage(): String? = try {
+        rootInActiveWindow?.packageName?.toString()
+    } catch (_: Exception) { null }
+
+    /**
+     * Last check before Limiter sends the person Home or Back: the app it means must
+     * really be the one in front. If anything else is (Claude, Substack, the launcher…),
+     * nothing happens.
+     */
+    private fun safeToAct(): Boolean {
+        val front = frontPackage() ?: return false
+        if (front != currentPkg) { currentPkg = front; currentSite = Sites.byPackage(front); return false }
+        return true
+    }
+
     private fun blockFocus(until: Long, goBack: Boolean = false) {
+        if (!safeToAct() || !Focus.locksPackage(currentPkg)) return
         val now = SystemClock.elapsedRealtime()
         if (now - lastBlockAt < 1500) return
         lastBlockAt = now
@@ -299,6 +325,7 @@ class LimiterAccessibilityService : AccessibilityService() {
     }
 
     private fun block(reason: String, site: Site?, goBack: Boolean) {
+        if (!safeToAct()) return
         val now = SystemClock.elapsedRealtime()
         if (now - lastBlockAt < 1500) return // avoid launching the block screen twice
         lastBlockAt = now
@@ -384,7 +411,7 @@ class LimiterAccessibilityService : AccessibilityService() {
             if (feed.fullBlock) blockQuota(msg, feed.siteKey)
             else {
                 val t = SystemClock.elapsedRealtime()
-                if (t - lastBlockAt > 1500) {
+                if (t - lastBlockAt > 1500 && safeToAct()) {
                     lastBlockAt = t
                     performGlobalAction(GLOBAL_ACTION_BACK)
                     toast("⏳ $msg The rest of ${feed.site.name} still works.")
@@ -402,11 +429,24 @@ class LimiterAccessibilityService : AccessibilityService() {
 
     /** Spotlight tab open: its tab is selected, or a full-screen video feed headed "Spotlight". */
     private fun isSnapSpotlight(root: AccessibilityNodeInfo): Boolean {
+        val screen = Rect().also(root::getBoundsInScreen)
+        fun onScreenCentre(n: AccessibilityNodeInfo): Boolean {
+            val r = Rect().also(n::getBoundsInScreen)
+            return r.contains(screen.centerX(), screen.centerY())
+        }
         if (SNAP_SPOTLIGHT_IDS.any { id ->
-                root.findAccessibilityNodeInfosByViewId(id).any { it.isVisibleToUser && (it.isSelected || id.endsWith("_page")) }
+                root.findAccessibilityNodeInfosByViewId(id).any {
+                    it.isVisibleToUser && (if (id.endsWith("_page")) onScreenCentre(it) else it.isSelected)
+                }
             }) return true
+        // The "Spotlight" tab in the bottom bar, selected. Other text that merely mentions
+        // Spotlight doesn't count.
         val tabSelected = root.findAccessibilityNodeInfosByText("Spotlight").any { n ->
-            n.isSelected || n.parent?.isSelected == true
+            val label = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
+            val r = Rect().also(n::getBoundsInScreen)
+            n.isVisibleToUser && label.equals("Spotlight", true) &&
+                r.top > screen.top + screen.height() * 3 / 4 &&
+                (n.isSelected || n.parent?.isSelected == true)
         }
         return tabSelected || videoPager(root, label = "spotlight") != null
     }
@@ -612,6 +652,7 @@ class LimiterAccessibilityService : AccessibilityService() {
     private fun blockYouTube(message: String) = blockQuota(message, "youtube")
 
     private fun blockQuota(message: String, siteKey: String) {
+        if (!safeToAct()) return
         val now = SystemClock.elapsedRealtime()
         if (now - lastBlockAt < 1500) return
         lastBlockAt = now
@@ -634,6 +675,11 @@ class LimiterAccessibilityService : AccessibilityService() {
         val pb = Rect().also(player::getBoundsInScreen)
         val screen = Rect().also(root::getBoundsInScreen)
         if (pb.width() < screen.width() / 2) return null // mini player, not a video page
+        // A video page has its player at the top. Previews that play by themselves while
+        // scrolling Home, Search or Subscriptions are not a watched video: the bottom tab
+        // bar is still showing there.
+        if (pb.top > screen.top + screen.height() / 3) return null
+        if (YT_TAB_BAR_IDS.any { id -> root.findAccessibilityNodeInfosByViewId(id).any { it.isVisibleToUser } }) return null
 
         var live = false
         var duration: Int? = null
@@ -718,7 +764,7 @@ class LimiterAccessibilityService : AccessibilityService() {
             hideCover()
             // Just step back out of Reels and stay in Instagram (messages etc. still work).
             val now = SystemClock.elapsedRealtime()
-            if (now - lastBlockAt > 1500) {
+            if (now - lastBlockAt > 1500 && safeToAct()) {
                 lastBlockAt = now
                 performGlobalAction(GLOBAL_ACTION_BACK)
                 toast("Reels are off for today. Messages, stories and posting still work.")
@@ -826,6 +872,7 @@ class LimiterAccessibilityService : AccessibilityService() {
     @Volatile private var scanning = false
     private var imageCovered = false
     private var lastImageSkipAt = 0L
+    private var clearHits = 0
 
     private val imageScan = object : Runnable {
         override fun run() {
@@ -842,6 +889,10 @@ class LimiterAccessibilityService : AccessibilityService() {
         if (imageCovered && Build.VERSION.SDK_INT < 34) return // waiting for a scroll
         if (prompt != null) return
         val root = rootInActiveWindow ?: return
+        if (root.packageName?.toString() != pkg) return // a pop-up or another app is in front
+        // Snapchat opens on the camera, which the picture model misreads (a person on
+        // camera isn't adult content). Snapchat keeps the text check and the Spotlight block.
+        if (pkg == SNAP_PACKAGE) return
         // Instagram stories are full-screen photos of people, which the picture model
         // misreads too often. Stories are left to the text check and the DNS filter.
         if (pkg == IG_PACKAGE && (inIgStory || isIgStory(root))) return
@@ -880,11 +931,21 @@ class LimiterAccessibilityService : AccessibilityService() {
                 if (currentPkg != pkg) return@post
                 when (hit) {
                     NsfwClassifier.Verdict.NONE -> {
+                        clearHits = 0
                         if (windowShot) { hideOverlay(COVER_IMAGE); imageCovered = false }
                     }
-                    NsfwClassifier.Verdict.CLEAR -> if (!inIgStory) closeAppForAdult()
-                    NsfwClassifier.Verdict.UNSURE ->
+                    NsfwClassifier.Verdict.CLEAR -> {
+                        // One frame isn't enough to close an app: it has to be seen on two
+                        // scans in a row. A single hit just asks.
+                        clearHits++
+                        if (inIgStory) {}
+                        else if (clearHits >= 2) closeAppForAdult("the picture scanner")
+                        else if (imageMutedSince == 0L) askAboutContent("image")
+                    }
+                    NsfwClassifier.Verdict.UNSURE -> {
+                        clearHits = 0
                         if (imageMutedSince == 0L) askAboutContent("image")
+                    }
                 }
             }
         } catch (_: Throwable) {
@@ -905,25 +966,27 @@ class LimiterAccessibilityService : AccessibilityService() {
      */
     private fun filterAdultOnScreen(root: AccessibilityNodeInfo, gentle: Boolean = false): Boolean {
         if (prompt != null) return true
-        val all = StringBuilder()
+        val texts = mutableListOf<String>()
         val hits = mutableListOf<AccessibilityNodeInfo>()
         walk(root, 1500) { n ->
-            if (!n.isVisibleToUser) return@walk
-            for (cs in listOf(n.text, n.contentDescription, n.hintText)) {
+            if (!n.isVisibleToUser || n.isEditable) return@walk // not what the person is typing
+            for (cs in listOf(n.text, n.contentDescription)) {
                 val t = cs?.toString() ?: continue
                 if (t.isBlank()) continue
-                all.append(t).append(" \n ")
+                texts += t
                 if (ScreenTextFilter.nodeHasTerm(t)) hits += n
             }
         }
-        val result = ScreenTextFilter.score(all.toString())
+        // Each caption/title is judged on its own, so mild words in different videos or
+        // posts don't add up to "adult".
+        val result = ScreenTextFilter.scoreScreen(texts)
         if (!result.isAdult || hits.isEmpty()) {
             hideOverlay(COVER_ADULT)
             return false
         }
         // In Instagram stories only clearly adult text counts, and even then we ask first.
         if (gentle && !result.isClear) { hideOverlay(COVER_ADULT); return false }
-        if (result.isClear && !gentle) { closeAppForAdult(); return true }
+        if (result.isClear && !gentle) { closeAppForAdult("the words \"" + result.terms.take(3).joinToString("\", \"") + "\""); return true }
 
         // Not sure: ask, unless the person already said this exact text is fine.
         val key = "text:" + hits.mapNotNull { (it.text ?: it.contentDescription)?.toString() }
@@ -993,7 +1056,8 @@ class LimiterAccessibilityService : AccessibilityService() {
     }
 
     /** Adult post, ad or picture found: close the app and say why. */
-    private fun closeAppForAdult() {
+    private fun closeAppForAdult(why: String = "") {
+        if (!safeToAct() || currentPkg !in SCAN_PACKAGES) { dismissPrompt(); return }
         val now = SystemClock.elapsedRealtime()
         if (now - lastBlockAt < 1500) return
         lastBlockAt = now
@@ -1006,6 +1070,7 @@ class LimiterAccessibilityService : AccessibilityService() {
         startActivity(Intent(this, BlockActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             .putExtra(BlockActivity.EXTRA_REASON, BlockActivity.REASON_ADULT_IN_APP)
+            .putExtra(BlockActivity.EXTRA_MESSAGE, if (why.isEmpty()) null else "Found by $why.")
             .putExtra(BlockActivity.EXTRA_SITE, site?.key))
         tick()
         currentSite = null
@@ -1092,7 +1157,6 @@ class LimiterAccessibilityService : AccessibilityService() {
             "com.google.android.youtube:id/watch_player",
             "com.google.android.youtube:id/player_view",
             "com.google.android.youtube:id/player_fragment_container",
-            "com.google.android.youtube:id/inline_player_container",
         )
         private val YT_TOTAL_TIME_IDS = listOf(
             "com.google.android.youtube:id/time_bar_total_time",
@@ -1100,6 +1164,10 @@ class LimiterAccessibilityService : AccessibilityService() {
             "com.google.android.youtube:id/youtube_controls_seekbar",
             "com.google.android.youtube:id/live_label",
             "com.google.android.youtube:id/time_bar_live_label",
+        )
+        private val YT_TAB_BAR_IDS = listOf(
+            "com.google.android.youtube:id/pivot_bar",
+            "com.google.android.youtube:id/bottom_bar_container",
         )
         private val YT_TITLE_IDS = listOf(
             "com.google.android.youtube:id/player_video_title_view",
