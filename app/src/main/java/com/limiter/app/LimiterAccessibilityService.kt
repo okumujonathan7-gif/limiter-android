@@ -185,6 +185,13 @@ class LimiterAccessibilityService : AccessibilityService() {
         inIgStory = igStory
         if (pkg in SCAN_PACKAGES && filterAdultOnScreen(root, gentle = igStory)) return
 
+        // 2a. YouTube app after its daily time is used up: the app stays open for browsing,
+        //     livestreams and videos of 20 minutes or more. Shorts and shorter videos step back.
+        if (pkg == YT_PACKAGE && youtubeTimeUsedUp()) {
+            youtubeAfterLimit(root)
+            return
+        }
+
         // 2. YouTube app: per-video limits (Shorts, under 7 min, 7-20 min; 20 min+ and live are free).
         if (pkg == YT_PACKAGE) {
             if (!checkYouTube(root)) return
@@ -286,6 +293,7 @@ class LimiterAccessibilityService : AccessibilityService() {
         val remaining = prefs.remainingMillis(site)
         if (remaining <= 0) {
             if (inInstagramEssentials(currentPkg)) return
+            if (currentPkg == YT_PACKAGE) return // the app stays open; youtubeAfterLimit handles it
             if (site.key == "youtube" && ytFreeVideo) return // handled on screen, app stays open
             block(BlockActivity.REASON_TIME, site, goBack = false)
         } else if (remaining <= 5 * 60_000L && warned.add(site.key + java.time.LocalDate.now())) {
@@ -348,6 +356,36 @@ class LimiterAccessibilityService : AccessibilityService() {
     private var ytFreeVideo = false
     /** What the current Short/Reel/TikTok showed, to notice when the next one starts. */
     private val lastFeedTexts = mutableMapOf<ShortFeed, Set<String>>()
+
+    private fun youtubeTimeUsedUp(): Boolean {
+        val yt = Sites.byKey("youtube") ?: return false
+        return prefs.limitMinutes(yt) > 0 && prefs.isOverLimit(yt)
+    }
+
+    /**
+     * After YouTube's time is used up: Home, Search, channels and subscriptions still
+     * open, and livestreams and videos of 20 minutes or more play as normal (and don't
+     * use time). Shorts and videos under 20 minutes step back out with a note.
+     */
+    private fun youtubeAfterLimit(root: AccessibilityNodeInfo) {
+        val shorts = YT_SHORTS_IDS.any { id -> root.findAccessibilityNodeInfosByViewId(id).any { it.isVisibleToUser } }
+        val video = if (shorts) null else readYouTubeVideo(root)
+        ytFreeVideo = video?.second == YouTubeRules.Kind.LONG_OR_LIVE
+        val notAllowed = shorts || (video != null && !ytFreeVideo)
+        if (!notAllowed) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastBlockAt > 1500 && safeToAct()) {
+            lastBlockAt = now
+            performGlobalAction(GLOBAL_ACTION_BACK)
+            val yt = Sites.byKey("youtube")!!
+            val until = java.time.Instant.ofEpochMilli(maxOf(prefs.lockedUntil(yt), System.currentTimeMillis()))
+                .atZone(java.time.ZoneId.systemDefault()).toLocalTime()
+                .format(java.time.format.DateTimeFormatter.ofPattern("h:mm a"))
+            toast("⏳ YouTube time is used up until $until. " +
+                (if (shorts) "Shorts are off" else "Videos under 20 minutes are off") +
+                ". Livestreams and videos of 20 minutes or more still play.")
+        }
+    }
 
     /** Returns false if it blocked something (so nothing else should run this time). */
     private fun checkYouTube(root: AccessibilityNodeInfo): Boolean {
