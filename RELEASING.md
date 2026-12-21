@@ -1,11 +1,13 @@
 # Releasing an update
 
-Every update is a GitHub release whose tag is `v<versionCode>` (e.g. `v3`) with the signed APK attached.
-The app checks `releases/latest` (every few hours, and when opened) and offers "Install update".
+Updates live on the `updates` branch: `latest.json` plus the newest signed `Limiter.apk`.
+The app reads `https://raw.githubusercontent.com/okumujonathan7-gif/limiter-android/updates/latest.json`
+every few hours (and when opened) and offers "Install update" when `versionCode` is higher than its own.
 
 1. Build with the permanent key and the next version number:
    `./gradlew assembleRelease -PversionCode=3`
    (needs `keystore.properties` pointing at `limiter-release.jks`; never commit either)
-2. Create release `v3` and attach `app/build/outputs/apk/release/app-release.apk` as `Limiter.apk`.
+2. On the `updates` branch, replace `Limiter.apk` and set `latest.json`:
+   `{"versionCode": 3, "name": "Limiter 1.3", "notes": "What's new", "apk": "Limiter.apk"}`
 
-The repository must be public for phones to see releases without logging in.
+The repository must be public for phones to read the `updates` branch without logging in.

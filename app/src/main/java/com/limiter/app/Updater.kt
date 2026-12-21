@@ -17,7 +17,9 @@ import java.net.URL
  */
 object Updater {
     private const val REPO = "okumujonathan7-gif/limiter-android"
-    private const val LATEST = "https://api.github.com/repos/$REPO/releases/latest"
+    /** The `updates` branch holds latest.json and the newest signed APK. */
+    private const val BASE = "https://raw.githubusercontent.com/$REPO/updates/"
+    private const val LATEST = BASE + "latest.json"
     private const val CHECK_EVERY_MS = 6 * 3_600_000L
 
     data class Update(val versionCode: Int, val name: String, val notes: String, val file: File)
@@ -48,24 +50,18 @@ object Updater {
     }
 
     private fun check(c: Context): Update? {
-        val json = JSONObject(get(LATEST).readBytes().toString(Charsets.UTF_8))
-        val tag = json.optString("tag_name")            // "v7" → version 7
-        val code = tag.trimStart('v', 'V').substringBefore('.').toIntOrNull() ?: return null
+        // {"versionCode": 3, "name": "Limiter 1.3", "notes": "What's new", "apk": "Limiter.apk"}
+        val json = JSONObject(get(LATEST + "?t=" + System.currentTimeMillis()).readBytes().toString(Charsets.UTF_8))
+        val code = json.optInt("versionCode", 0)
         if (code <= BuildConfig.VERSION_CODE) return null
-        val assets = json.optJSONArray("assets") ?: return null
-        var url: String? = null
-        for (i in 0 until assets.length()) {
-            val a = assets.getJSONObject(i)
-            if (a.optString("name").endsWith(".apk")) { url = a.optString("browser_download_url"); break }
-        }
-        url ?: return null
+        val url = BASE + json.optString("apk", "Limiter.apk")
         val f = File(c.cacheDir, "update.apk")
         val tmp = File(c.cacheDir, "update.part")
         get(url).use { input -> tmp.outputStream().use { input.copyTo(it) } }
         tmp.renameTo(f)
         prefs(c).edit().putInt("ready_code", code)
-            .putString("ready_name", json.optString("name", tag))
-            .putString("ready_notes", json.optString("body", "")).apply()
+            .putString("ready_name", json.optString("name", "Limiter 1.$code"))
+            .putString("ready_notes", json.optString("notes", "")).apply()
         return ready(c)
     }
 
