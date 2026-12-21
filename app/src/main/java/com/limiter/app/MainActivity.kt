@@ -146,16 +146,24 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun versionFooter(): View = label("Limiter ${BuildConfig.VERSION_NAME} · tap to check for updates",
+    private fun versionFooter(): View = label("Limiter ${BuildConfig.VERSION_NAME} · tap here to check for updates",
         12f, Palette.MUTED).apply {
         gravity = Gravity.CENTER
         setPadding(0, dp(20), 0, 0)
         setOnClickListener {
             Toast.makeText(this@MainActivity, "Checking for updates…", Toast.LENGTH_SHORT).show()
+            Updater.onFound = { name ->
+                runOnUiThread { Toast.makeText(this@MainActivity, "Found $name, downloading…", Toast.LENGTH_LONG).show() }
+            }
             Updater.checkAsync(this@MainActivity, force = true) { u ->
+                Updater.onFound = null
                 runOnUiThread {
-                    if (u == null) Toast.makeText(this@MainActivity, "You're on the latest version ✅", Toast.LENGTH_SHORT).show()
-                    else render()
+                    val err = Updater.lastError
+                    when {
+                        u != null -> { Toast.makeText(this@MainActivity, "✨ ${u.name} is ready to install", Toast.LENGTH_SHORT).show(); render() }
+                        err != null -> Toast.makeText(this@MainActivity, "Couldn't check for updates ($err). Check your internet and try again.", Toast.LENGTH_LONG).show()
+                        else -> Toast.makeText(this@MainActivity, "You're on the latest version ✅", Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
         }

@@ -20,7 +20,7 @@ object Updater {
     /** The `updates` branch holds latest.json and the newest signed APK. */
     private const val BASE = "https://raw.githubusercontent.com/$REPO/updates/"
     private const val LATEST = BASE + "latest.json"
-    private const val CHECK_EVERY_MS = 6 * 3_600_000L
+    private const val CHECK_EVERY_MS = 3_600_000L
 
     data class Update(val versionCode: Int, val name: String, val notes: String, val file: File)
 
@@ -35,7 +35,14 @@ object Updater {
         return Update(code, p.getString("ready_name", "") ?: "", p.getString("ready_notes", "") ?: "", f)
     }
 
-    /** Looks for a new release (at most every 6 hours unless [force]). Runs on a background thread. */
+    /** The last thing that went wrong while checking, shown when checking by hand. */
+    @Volatile var lastError: String? = null
+        private set
+
+    /** Called with the newest version found online while it downloads (null when none). */
+    @Volatile var onFound: ((String) -> Unit)? = null
+
+    /** Looks for a new version (every hour unless [force]). Runs on a background thread. */
     fun checkAsync(c: Context, force: Boolean = false, done: (Update?) -> Unit = {}) {
         val ctx = c.applicationContext
         val p = prefs(ctx)
@@ -43,8 +50,11 @@ object Updater {
             done(ready(ctx)); return
         }
         Thread {
-            val result = try { check(ctx) } catch (e: Exception) { null }
-            p.edit().putLong("last_check", System.currentTimeMillis()).apply()
+            lastError = null
+            val result = try { check(ctx) } catch (e: Exception) {
+                lastError = e.message ?: e.javaClass.simpleName; null
+            }
+            if (lastError == null) p.edit().putLong("last_check", System.currentTimeMillis()).apply()
             done(result ?: ready(ctx))
         }.start()
     }
@@ -55,6 +65,8 @@ object Updater {
         val code = json.optInt("versionCode", 0)
         if (code <= BuildConfig.VERSION_CODE) return null
         val url = BASE + json.optString("apk", "Limiter.apk")
+        ready(c)?.takeIf { it.versionCode >= code }?.let { return it } // already downloaded
+        onFound?.invoke(json.optString("name", "Limiter 1.$code"))
         val f = File(c.cacheDir, "update.apk")
         val tmp = File(c.cacheDir, "update.part")
         get(url).use { input -> tmp.outputStream().use { input.copyTo(it) } }
@@ -70,8 +82,9 @@ object Updater {
         repeat(5) {
             val con = URL(u).openConnection() as HttpURLConnection
             con.instanceFollowRedirects = false
-            con.connectTimeout = 15_000
-            con.readTimeout = 60_000
+            con.connectTimeout = 20_000
+            con.readTimeout = 120_000
+            con.useCaches = false
             con.setRequestProperty("Accept", "application/vnd.github+json, application/octet-stream")
             con.setRequestProperty("User-Agent", "Limiter-Updater")
             val code = con.responseCode
