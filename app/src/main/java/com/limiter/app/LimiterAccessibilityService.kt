@@ -681,28 +681,7 @@ class LimiterAccessibilityService : AccessibilityService() {
                     if (windowShot) { hideOverlay(COVER_IMAGE); imageCovered = false }
                     return@post
                 }
-                // Window screenshots start at the app window's top-left corner.
-                val offX = if (windowShot) appArea.left else 0
-                val offY = if (windowShot) appArea.top else 0
-                val scale = if (windowShot && sx > 0) appArea.width().toFloat() / sx else 1f
-                val r = Rect((hit.left * scale).toInt() + offX, (hit.top * scale).toInt() + offY,
-                    (hit.right * scale).toInt() + offX, (hit.bottom * scale).toInt() + offY)
-                imageCovered = true
-                showOverlay(COVER_IMAGE, r,
-                    "🛡️\n\nAdult picture hidden\n\nKeep scrolling, it clears once it's gone.",
-                    touchable = false)
-                val now = SystemClock.elapsedRealtime()
-                if (now - lastImageSkipAt > 2500) {
-                    lastImageSkipAt = now
-                    toast("🛡️ Adult picture hidden")
-                    rootInActiveWindow?.let { root ->
-                        var scroller: AccessibilityNodeInfo? = null
-                        walk(root, 600) { n ->
-                            if (scroller == null && n.isScrollable && n.isVisibleToUser) scroller = n
-                        }
-                        scroller?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
-                    }
-                }
+                closeAppForAdult()
             }
         } catch (_: Throwable) {
         } finally {
@@ -738,23 +717,26 @@ class LimiterAccessibilityService : AccessibilityService() {
             return false
         }
 
-        // The list or pager that holds the adult item (or the whole screen).
-        val scroller = hits.firstNotNullOfOrNull { scrollableAncestor(it) }
-        val area = Rect()
-        (scroller ?: root).getBoundsInScreen(area)
-        if (area.isEmpty) root.getBoundsInScreen(area)
-
-        // Skip ahead once: next video in Reels/TikTok/Shorts, further down in a feed.
-        val now = SystemClock.elapsedRealtime()
-        if (scroller != null && now - lastSkipAt > 1500) {
-            lastSkipAt = now
-            scroller.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
-            toast("🛡️ Skipped adult content")
-        }
-        showOverlay(COVER_ADULT, area,
-            "🛡️\n\nAdult content hidden\n\nKeep scrolling, it disappears once it's gone.",
-            touchable = false)
+        closeAppForAdult()
         return true
+    }
+
+    /** Adult post, ad or picture found: close the app and say why. */
+    private fun closeAppForAdult() {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastBlockAt < 1500) return
+        lastBlockAt = now
+        hideOverlay(COVER_ADULT)
+        hideOverlay(COVER_IMAGE)
+        imageCovered = false
+        val site = Sites.byPackage(currentPkg)
+        performGlobalAction(GLOBAL_ACTION_HOME)
+        startActivity(Intent(this, BlockActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            .putExtra(BlockActivity.EXTRA_REASON, BlockActivity.REASON_ADULT_IN_APP)
+            .putExtra(BlockActivity.EXTRA_SITE, site?.key))
+        tick()
+        currentSite = null
     }
 
     private fun scrollableAncestor(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
